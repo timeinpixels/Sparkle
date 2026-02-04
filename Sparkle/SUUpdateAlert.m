@@ -31,34 +31,37 @@
 #import "SPUXPCServiceInfo.h"
 #import "SPUUserUpdateState.h"
 
-static NSString *const SUUpdateAlertTouchBarIndentifier = @"" SPARKLE_BUNDLE_IDENTIFIER ".SUUpdateAlert";
+static NSString *const SUUpdateAlertTouchBarIdentifier = @"" SPARKLE_BUNDLE_IDENTIFIER ".SUUpdateAlert";
+
+static const CGFloat SUUpdateAlertGroupElementSpacing = 12.0;
 
 @interface SUUpdateAlert () <NSTouchBarDelegate>
 @end
 
 @implementation SUUpdateAlert
 {
+    SPUUpdaterSettings *_updaterSettings;
     SUAppcastItem *_updateItem;
     SUHost *_host;
     SPUUserUpdateState *_state;
     NSProgressIndicator *_releaseNotesSpinner;
-    NSBox *_darkBackgroundView;
     id<SUReleaseNotesView> _releaseNotesView;
     id<SUVersionDisplay> _versionDisplayer;
     
+    IBOutlet NSStackView *_stackView;
     IBOutlet NSButton *_installButton;
     IBOutlet NSButton *_laterButton;
     IBOutlet NSButton *_skipButton;
     IBOutlet NSBox *_releaseNotesBoxView;
-    IBOutlet NSTextField *_descriptionField;
-    IBOutlet NSView *_releaseNotesContainerView;
+    IBOutlet NSView *_releaseNotesContentView;
     IBOutlet NSButton *_automaticallyInstallUpdatesButton;
+    IBOutlet NSView *_titleView;
     
     void (^_didBecomeKeyBlock)(void);
     void(^_completionBlock)(SPUUserUpdateChoice, NSRect, BOOL);
     
     BOOL _allowsAutomaticUpdates;
-    BOOL _observingAppearance;
+    BOOL _windowLoadedAndShowsReleaseNotes;
 }
 
 - (instancetype)initWithAppcastItem:(SUAppcastItem *)item state:(SPUUserUpdateState *)state host:(SUHost *)aHost versionDisplayer:(id<SUVersionDisplay>)versionDisplayer completionBlock:(void (^)(SPUUserUpdateChoice, NSRect, BOOL))completionBlock didBecomeKeyBlock:(void (^)(void))didBecomeKeyBlock
@@ -73,14 +76,14 @@ static NSString *const SUUpdateAlertTouchBarIndentifier = @"" SPARKLE_BUNDLE_IDE
         _completionBlock = [completionBlock copy];
         _didBecomeKeyBlock = [didBecomeKeyBlock copy];
         
-        SPUUpdaterSettings *updaterSettings = [[SPUUpdaterSettings alloc] initWithHostBundle:aHost.bundle];
+        _updaterSettings = [[SPUUpdaterSettings alloc] initWithHostBundle:aHost.bundle];
         
         BOOL allowsAutomaticUpdates;
-        NSNumber *allowsAutomaticUpdatesOption = updaterSettings.allowsAutomaticUpdatesOption;
+        NSNumber *allowsAutomaticUpdatesOption = _updaterSettings.allowsAutomaticUpdatesOption;
         if (item.informationOnlyUpdate) {
             allowsAutomaticUpdates = NO;
         } else if (allowsAutomaticUpdatesOption == nil) {
-            allowsAutomaticUpdates = updaterSettings.automaticallyChecksForUpdates;
+            allowsAutomaticUpdates = _updaterSettings.automaticallyChecksForUpdates;
         } else {
             allowsAutomaticUpdates = allowsAutomaticUpdatesOption.boolValue;
         }
@@ -152,12 +155,20 @@ static NSString *const SUUpdateAlertTouchBarIndentifier = @"" SPARKLE_BUNDLE_IDE
 - (void)displayReleaseNotesSpinner SPU_OBJC_DIRECT
 {
     // Stick a nice big spinner in the middle of the web view until the page is loaded.
-    NSView *boxContentView = _releaseNotesBoxView.contentView;
-    NSRect frame = boxContentView.frame;
-    _releaseNotesSpinner = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(NSMidX(frame) - 16, NSMidY(frame) - 16, 32, 32)];
+    _releaseNotesSpinner = [[NSProgressIndicator alloc] init];
+    _releaseNotesSpinner.controlSize = NSControlSizeRegular;
     [_releaseNotesSpinner setStyle:NSProgressIndicatorStyleSpinning];
+    
+    [_releaseNotesContentView addSubview:_releaseNotesSpinner];
+    
+    _releaseNotesSpinner.translatesAutoresizingMaskIntoConstraints = NO;
+    [NSLayoutConstraint activateConstraints:@[
+        [_releaseNotesSpinner.centerXAnchor constraintEqualToAnchor:_releaseNotesContentView.centerXAnchor],
+        [_releaseNotesSpinner.centerYAnchor constraintEqualToAnchor:_releaseNotesContentView.centerYAnchor]
+    ]];
+    
+    _releaseNotesSpinner.displayedWhenStopped = NO;
     [_releaseNotesSpinner startAnimation:self];
-    [boxContentView addSubview:_releaseNotesSpinner];
     
     // If there's no release notes URL, just stick the contents of the description into the web view
     // Otherwise we'll wait until the client wants us to show release notes
@@ -183,66 +194,15 @@ static NSString *const SUUpdateAlertTouchBarIndentifier = @"" SPARKLE_BUNDLE_IDE
     }
 }
 
-- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(__attribute__((unused)) NSDictionary<NSKeyValueChangeKey,id> *)change context:(__attribute__((unused)) void *)context {
-    if (@available(macOS 10.14, *)) {
-        if (object == _releaseNotesView.view && [keyPath isEqualToString:@"effectiveAppearance"]) {
-            [self adaptReleaseNotesAppearance];
-        }
-    }
-}
-
-- (void)dealloc {
-    if (@available(macOS 10.14, *)) {
-        if (_observingAppearance) {
-            [_releaseNotesView.view removeObserver:self forKeyPath:@"effectiveAppearance"];
-            _observingAppearance = NO;
-        }
-    }
-}
-
-- (void)adaptReleaseNotesAppearance SPU_OBJC_DIRECT
-{
-    if (@available(macOS 10.14, *)) {
-        NSAppearanceName bestAppearance = [_releaseNotesView.view.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
-        if ([bestAppearance isEqualToString:NSAppearanceNameDarkAqua])
-        {
-            // Remove web view background...
-            [_releaseNotesView setDrawsBackground:NO];
-            // ... and use NSBox to get the dynamically colored background
-            if (_darkBackgroundView == nil)
-            {
-                _darkBackgroundView = [[NSBox alloc] initWithFrame:_releaseNotesView.view.frame];
-                _darkBackgroundView.boxType = NSBoxCustom;
-                _darkBackgroundView.fillColor = [NSColor textBackgroundColor];
-                _darkBackgroundView.borderColor = [NSColor clearColor];
-                // Using auto-resizing mask instead of contraints works well enough
-                _darkBackgroundView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-                [_releaseNotesView.view.superview addSubview:_darkBackgroundView positioned:NSWindowBelow relativeTo:_releaseNotesView.view];
-                
-                // The release note user stylesheet will not adjust to the user changing the theme until adaptReleaseNoteAppearance is called again.
-                // So lock the appearance of the background to keep the text readable if the system theme changes.
-                _darkBackgroundView.appearance = _darkBackgroundView.effectiveAppearance;
-            }
-        }
-        else
-        {
-            // Restore standard dark on light appearance
-            [_darkBackgroundView removeFromSuperview];
-            _darkBackgroundView = nil;
-            [_releaseNotesView setDrawsBackground:YES];
-        }
-        
-        if (!_observingAppearance) {
-            [_releaseNotesView.view addObserver:self forKeyPath:@"effectiveAppearance" options:0 context:nil];
-            _observingAppearance = YES;
-        }
-    }
-}
-
 - (void)showUpdateReleaseNotesWithDownloadData:(SPUDownloadData *)downloadData
 {
-    if (![self showsReleaseNotes]) {
-        if ([_host.bundle isEqual:NSBundle.mainBundle]) {
+    if (!_windowLoadedAndShowsReleaseNotes) {
+        if (self.window == nil) {
+            // Window was not properly loaded.
+            // This can happen if the app moves and the update alert nib fails to load
+            // This puts Sparkle in an unsupported state but we will try to avoid crashing
+            SULog(SULogLevelError, @"Error: SUUpdateAlert window is nil and failed to load, which may mean the app was moved. Sparkle is running in an unsupported state.");
+        } else if ([_host.bundle isEqual:NSBundle.mainBundle]) {
             SULog(SULogLevelError, @"Warning: '%@' is configured to not show release notes but release notes for version %@ were downloaded. Consider either removing release notes from your appcast or implementing -[SPUUpdaterDelegate updater:shouldDownloadReleaseNotesForUpdate:]", _host.name, _updateItem.displayVersionString);
         }
         return;
@@ -284,7 +244,6 @@ static NSString *const SUUpdateAlertTouchBarIndentifier = @"" SPARKLE_BUNDLE_IDE
 - (void)stopReleaseNotesSpinner SPU_OBJC_DIRECT
 {
     [_releaseNotesSpinner stopAnimation:self];
-    [_releaseNotesSpinner setHidden:YES];
 }
 
 - (BOOL)showsReleaseNotes
@@ -365,30 +324,75 @@ static NSString *const SUUpdateAlertTouchBarIndentifier = @"" SPARKLE_BUNDLE_IDE
         }
     }
     
-    NSView *boxContentView = _releaseNotesBoxView.contentView;
     assert(_releaseNotesSpinner != nil);
-    [boxContentView addSubview:_releaseNotesView.view positioned:NSWindowBelow relativeTo:_releaseNotesSpinner];
+    [_releaseNotesContentView addSubview:_releaseNotesView.view positioned:NSWindowBelow relativeTo:_releaseNotesSpinner];
     
-    _releaseNotesView.view.frame = boxContentView.bounds;
+    _releaseNotesView.view.frame = _releaseNotesContentView.bounds;
     _releaseNotesView.view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     
-    [self adaptReleaseNotesAppearance];
+    if (@available(macOS 10.14, *)) {
+        // We need a transparent background
+        // This avoids a "white flash" that may be present when the webview initially loads in dark mode
+        // This also is necessary for macOS 10.14, otherwise the background may stay white on 10.14 (but not in later OS's)
+        [_releaseNotesView setDrawsBackground:NO];
+    }
 }
 
 - (void)windowDidLoad
 {
     NSWindow *window = self.window;
     
+    window.movableByWindowBackground = YES;
+    
+#if SPARKLE_COPY_LOCALIZATIONS
+    NSBundle *sparkleBundle = SUSparkleBundle();
+#endif
+    
+    [_stackView setCustomSpacing:SUUpdateAlertGroupElementSpacing afterView:_titleView];
+    
+    // Customize custom NSBox
+    {
+        CGFloat boxCornerRadius = 6.0;
+        CGFloat boxBorderWidth = 1.0;
+        
+        _releaseNotesBoxView.boxType = NSBoxCustom;
+        _releaseNotesBoxView.cornerRadius = boxCornerRadius;
+        if (@available(macOS 10.14, *)) {
+            _releaseNotesBoxView.borderColor = NSColor.separatorColor;
+        } else {
+            _releaseNotesBoxView.borderColor = [NSColor colorWithCalibratedWhite:0.84 alpha:1.0];
+        }
+        _releaseNotesBoxView.borderWidth = boxBorderWidth;
+        _releaseNotesBoxView.fillColor = NSColor.textBackgroundColor;
+        
+        // Needed so we don't clip the corners if the CSS uses a custom background
+        _releaseNotesBoxView.contentView.wantsLayer = YES;
+        _releaseNotesBoxView.contentView.layer.masksToBounds = YES;
+        _releaseNotesBoxView.contentView.layer.cornerRadius = boxCornerRadius - boxBorderWidth;
+    }
+    
+    _laterButton.title = SULocalizedStringFromTableInBundle(@"Remind Me Later", SPARKLE_TABLE, sparkleBundle, @"");
+    _skipButton.title = SULocalizedStringFromTableInBundle(@"Skip This Version", SPARKLE_TABLE, sparkleBundle, @"");
+    _installButton.title = SULocalizedStringFromTableInBundle(@"Install Update", SPARKLE_TABLE, sparkleBundle, @"");
+    _automaticallyInstallUpdatesButton.title = SULocalizedStringFromTableInBundle(@"Automatically download and install updates in the future", SPARKLE_TABLE, sparkleBundle, @"");
+    
+    if (@available(macOS 16, *)) {
+        _skipButton.controlSize = NSControlSizeLarge;
+        _laterButton.controlSize = NSControlSizeLarge;
+        _installButton.controlSize = NSControlSizeLarge;
+    }
+    
     BOOL showReleaseNotes = [self showsReleaseNotes];
     if (showReleaseNotes) {
-        window.frameAutosaveName = @"SUUpdateAlert";
+        window.frameAutosaveName = @"SUUpdateAlert2";
     } else {
         // Update alert should not be resizable when no release notes are available
         window.styleMask &= ~NSWindowStyleMaskResizable;
     }
+    _windowLoadedAndShowsReleaseNotes = showReleaseNotes;
 
     if (_updateItem.informationOnlyUpdate) {
-        [_installButton setTitle:SULocalizedStringFromTableInBundle(@"Learn More…", SPARKLE_TABLE, SUSparkleBundle(), @"Alternate title for 'Install Update' button when there's no download in RSS feed.")];
+        [_installButton setTitle:SULocalizedStringFromTableInBundle(@"Learn More…", SPARKLE_TABLE, sparkleBundle, @"Alternate title for 'Install Update' button when there's no download in RSS feed.")];
         [_installButton setAction:@selector(openInfoURL:)];
     }
 
@@ -396,41 +400,20 @@ static NSString *const SUUpdateAlertTouchBarIndentifier = @"" SPARKLE_BUNDLE_IDE
     
     if (showReleaseNotes) {
         [self displayReleaseNotesSpinner];
-    } else {
-        // When automatic updates aren't allowed we won't show the automatic install updates button
-        // This button is removed later below
-        if (allowsAutomaticUpdates) {
-            NSLayoutConstraint *automaticallyInstallUpdatesButtonToDescriptionFieldConstraint = [NSLayoutConstraint constraintWithItem:_automaticallyInstallUpdatesButton attribute:NSLayoutAttributeTop relatedBy:NSLayoutRelationEqual toItem:_descriptionField attribute:NSLayoutAttributeBottom multiplier:1.0 constant:8.0];
-            
-            [window.contentView addConstraint:automaticallyInstallUpdatesButtonToDescriptionFieldConstraint];
-        }
         
-        [_releaseNotesContainerView removeFromSuperview];
+        // Add more spacing to give choices and automatic installs checkbox better grouping
+        [_stackView setCustomSpacing:SUUpdateAlertGroupElementSpacing afterView:_releaseNotesBoxView];
+    } else {
+        _releaseNotesBoxView.hidden = YES;
     }
     
     // NOTE: The code below for deciding what buttons to hide is complex! Due to array of feature configurations :)
     
-    // When we show release notes, it looks ugly if the install buttons are not closer to the release notes view
-    // However when we don't show release notes, it looks ugly if the install buttons are too close to the description field. Shrugs.
     if (!allowsAutomaticUpdates) {
-        if (showReleaseNotes) {
-            // Fix constraints so that buttons aren't far away from web view when we hide the automatic updates check box
-            NSLayoutConstraint *skipButtonToReleaseNotesContainerConstraint = [NSLayoutConstraint constraintWithItem:_skipButton attribute:NSLayoutAttributeTop relatedBy:NSLayoutRelationEqual toItem:_releaseNotesContainerView attribute:NSLayoutAttributeBottom multiplier:1.0 constant:12.0];
-            
-            [window.contentView addConstraint:skipButtonToReleaseNotesContainerConstraint];
-        } else {
-            NSLayoutConstraint *skipButtonToDescriptionConstraint = [NSLayoutConstraint constraintWithItem:_skipButton attribute:NSLayoutAttributeTop relatedBy:NSLayoutRelationEqual toItem:_descriptionField attribute:NSLayoutAttributeBottom multiplier:1.0 constant:20.0];
-
-            [window.contentView addConstraint:skipButtonToDescriptionConstraint];
-        }
-        [_automaticallyInstallUpdatesButton removeFromSuperview];
+        _automaticallyInstallUpdatesButton.superview.hidden = YES;
     }
     
     if (_state.stage == SPUUserUpdateStageInstalling) {
-#if SPARKLE_COPY_LOCALIZATIONS
-        NSBundle *sparkleBundle = SUSparkleBundle();
-#endif
-        
         // We're going to be relaunching pretty instantaneously
         _installButton.title = SULocalizedStringFromTableInBundle(@"Install and Relaunch", SPARKLE_TABLE, sparkleBundle, nil);
         
@@ -531,15 +514,15 @@ static NSString *const SUUpdateAlertTouchBarIndentifier = @"" SPARKLE_BUNDLE_IDE
 - (NSTouchBar *)makeTouchBar
 {
     NSTouchBar *touchBar = [[NSTouchBar alloc] init];
-    touchBar.defaultItemIdentifiers = @[SUUpdateAlertTouchBarIndentifier,];
-    touchBar.principalItemIdentifier = SUUpdateAlertTouchBarIndentifier;
+    touchBar.defaultItemIdentifiers = @[SUUpdateAlertTouchBarIdentifier,];
+    touchBar.principalItemIdentifier = SUUpdateAlertTouchBarIdentifier;
     touchBar.delegate = self;
     return touchBar;
 }
 
 - (NSTouchBarItem *)touchBar:(NSTouchBar * __unused)touchBar makeItemForIdentifier:(NSTouchBarItemIdentifier)identifier
 {
-    if ([identifier isEqualToString:SUUpdateAlertTouchBarIndentifier]) {
+    if ([identifier isEqualToString:SUUpdateAlertTouchBarIdentifier]) {
         NSCustomTouchBarItem* item = [[NSCustomTouchBarItem alloc] initWithIdentifier:identifier];
         item.viewController = [[SUTouchBarButtonGroup alloc] initByReferencingButtons:@[_installButton, _laterButton, _skipButton]];
         return item;

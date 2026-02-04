@@ -49,7 +49,7 @@ static NSString *SUAppcastItemDeltaFromSparkleLocalesKey = @"SUAppcastItemDeltaF
 
 @implementation SUAppcastItem
 {
-    // Auxillary appcast item state that needs to be evaluated based on the host state
+    // Auxiliary appcast item state that needs to be evaluated based on the host state
     // This may be nil if the client creates an SUAppcastItem with a deprecated initializer
     // In that case we will need to fallback to safe behavior
     SPUAppcastItemState *_state;
@@ -335,7 +335,7 @@ static NSString *SUAppcastItemDeltaFromSparkleLocalesKey = @"SUAppcastItemDeltaF
 // Initializer used for making delta items
 - (nullable instancetype)initWithDictionary:(NSDictionary *)dict relativeToURL:(NSURL * _Nullable)appcastURL state:(SPUAppcastItemState * _Nullable)state SPU_OBJC_DIRECT
 {
-    return [self initWithDictionary:dict relativeToURL:nil stateResolver:nil resolvedState:state failureReason:nil];
+    return [self initWithDictionary:dict relativeToURL:appcastURL stateResolver:nil resolvedState:state failureReason:nil];
 }
 
 // Exported public initializer
@@ -608,7 +608,7 @@ static NSString *SUAppcastItemDeltaFromSparkleLocalesKey = @"SUAppcastItemDeltaF
         NSString *attributeInstallationType = [enclosure objectForKey:SUAppcastAttributeInstallationType];
         if (attributeInstallationType == nil) {
             // If we have a flat package, assume installation type is guided
-            // (flat / non-archived interactive packages are not supported)
+            // (flat / non-archived interactive packages are not supported anymore)
             // Otherwise assume we have a normal application inside an archive
             if ([_fileURL.pathExtension isEqualToString:@"pkg"] || [_fileURL.pathExtension isEqualToString:@"mpkg"]) {
                 chosenInstallationType = SPUInstallationTypeGuidedPackage;
@@ -621,10 +621,6 @@ static NSString *SUAppcastItemDeltaFromSparkleLocalesKey = @"SUAppcastItemDeltaF
                 *error = [NSString stringWithFormat:@"Feed item's enclosure lacks valid %@ (found %@)", SUAppcastAttributeInstallationType, attributeInstallationType];
             }
             return nil;
-        } else if ([attributeInstallationType isEqualToString:SPUInstallationTypeInteractivePackage]) {
-            SULog(SULogLevelDefault, @"warning: '%@' for %@ is deprecated. Use '%@' instead.", SPUInstallationTypeInteractivePackage, SUAppcastAttributeInstallationType, SPUInstallationTypeGuidedPackage);
-            
-            chosenInstallationType = attributeInstallationType;
         } else {
             chosenInstallationType = attributeInstallationType;
         }

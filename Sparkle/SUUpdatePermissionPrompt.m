@@ -18,7 +18,7 @@
 #import "SUApplicationInfo.h"
 #import "SUTouchBarButtonGroup.h"
 
-static NSString *const SUUpdatePermissionPromptTouchBarIndentifier = @"" SPARKLE_BUNDLE_IDENTIFIER ".SUUpdatePermissionPrompt";
+static NSString *const SUUpdatePermissionPromptTouchBarIdentifier = @"" SPARKLE_BUNDLE_IDENTIFIER ".SUUpdatePermissionPrompt";
 
 @interface SUUpdatePermissionPrompt () <NSTouchBarDelegate>
 
@@ -42,7 +42,11 @@ static NSString *const SUUpdatePermissionPromptTouchBarIndentifier = @"" SPARKLE
     IBOutlet NSView *_automaticallyDownloadUpdatesView;
     IBOutlet NSButton *_cancelButton;
     IBOutlet NSButton *_checkButton;
+    IBOutlet NSTextField *_checkForUpdatesAutomaticallyTextField;
+    IBOutlet NSButton *_includeAnonymousSystemProfileButton;
     IBOutlet NSButton *_anonymousInfoDisclosureButton;
+    IBOutlet NSButton *_automaticallyDownloadAndInstallUpdatesButton;
+    IBOutlet NSTextField *_anonymousSystemProfileDisclosureInformation;
     IBOutlet NSLayoutConstraint *_placeholderHeightLayoutConstraint;
     
     void (^_reply)(SUUpdatePermissionResponse *);
@@ -95,6 +99,17 @@ static NSString *const SUUpdatePermissionPromptTouchBarIndentifier = @"" SPARKLE
     [_stackView addArrangedSubview:_placeholderView];
     [_stackView addArrangedSubview:_moreInfoView];
     [_stackView addArrangedSubview:_responseView];
+    
+#if SPARKLE_COPY_LOCALIZATIONS
+    NSBundle *sparkleBundle = SUSparkleBundle();
+#endif
+    
+    _checkButton.title = SULocalizedStringFromTableInBundle(@"Check Automatically", SPARKLE_TABLE, sparkleBundle, nil);
+    _cancelButton.title = SULocalizedStringFromTableInBundle(@"Don’t Check", SPARKLE_TABLE, sparkleBundle, nil);
+    _checkForUpdatesAutomaticallyTextField.stringValue = SULocalizedStringFromTableInBundle(@"Check for updates automatically?", SPARKLE_TABLE, sparkleBundle, nil);
+    _includeAnonymousSystemProfileButton.title = SULocalizedStringFromTableInBundle(@"Include anonymous system profile", SPARKLE_TABLE, sparkleBundle, nil);
+    _automaticallyDownloadAndInstallUpdatesButton.title = SULocalizedStringFromTableInBundle(@"Automatically download and install updates", SPARKLE_TABLE, sparkleBundle, nil);
+    _anonymousSystemProfileDisclosureInformation.stringValue = SULocalizedStringFromTableInBundle(@"Anonymous system profile information is used to help us plan future development work. Please contact us if you have any questions about this.\n\nThis is the information that would be sent:", SPARKLE_TABLE, sparkleBundle, nil);
 }
 
 - (BOOL)tableView:(NSTableView *) __unused tableView shouldSelectRow:(NSInteger) __unused row { return NO; }
@@ -166,15 +181,15 @@ static NSString *const SUUpdatePermissionPromptTouchBarIndentifier = @"" SPARKLE
 - (NSTouchBar *)makeTouchBar
 {
     NSTouchBar *touchBar = [[NSTouchBar alloc] init];
-    touchBar.defaultItemIdentifiers = @[SUUpdatePermissionPromptTouchBarIndentifier,];
-    touchBar.principalItemIdentifier = SUUpdatePermissionPromptTouchBarIndentifier;
+    touchBar.defaultItemIdentifiers = @[SUUpdatePermissionPromptTouchBarIdentifier,];
+    touchBar.principalItemIdentifier = SUUpdatePermissionPromptTouchBarIdentifier;
     touchBar.delegate = self;
     return touchBar;
 }
 
 - (NSTouchBarItem *)touchBar:(NSTouchBar * __unused)touchBar makeItemForIdentifier:(NSTouchBarItemIdentifier)identifier
 {
-    if ([identifier isEqualToString:SUUpdatePermissionPromptTouchBarIndentifier]) {
+    if ([identifier isEqualToString:SUUpdatePermissionPromptTouchBarIdentifier]) {
         NSCustomTouchBarItem* item = [[NSCustomTouchBarItem alloc] initWithIdentifier:identifier];
         item.viewController = [[SUTouchBarButtonGroup alloc] initByReferencingButtons:@[_checkButton, _cancelButton]];
         return item;
