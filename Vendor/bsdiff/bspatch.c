@@ -29,18 +29,20 @@ __FBSDID("$FreeBSD: src/usr.bin/bsdiff/bspatch/bspatch.c,v 1.1 2005/08/06 01:59:
 #endif
 
 #include "bspatch.h"
-#include <bzlib.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <err.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <stdbool.h>
 
 #include "bscommon.h"
 
-/* Compatibility layer for reading either the old BSDIFF40 or the new BSDIFN40
-   patch formats: */
+/* Sparkle modification: bzip2 compression support is removed. */
+
+/* Layer for reading the BSDIFN40 patch format: */
 
 typedef void* stream_t;
 
@@ -50,40 +52,6 @@ typedef struct
     void (*close)(stream_t);
     off_t (*read)(stream_t, void*, off_t);
 } io_funcs_t;
-
-static stream_t BSDIFF40_open(FILE *f)
-{
-    int bzerr = 0;
-    BZFILE *s = NULL;
-    if ((s = BZ2_bzReadOpen(&bzerr, f, 0, 0, NULL, 0)) == NULL) {
-        warnx("BZ2_bzReadOpen, bz2err = %d", bzerr);
-    }
-    return s;
-}
-
-static void BSDIFF40_close(stream_t s)
-{
-    int bzerr;
-    BZ2_bzReadClose(&bzerr, (BZFILE*)s);
-}
-
-static off_t BSDIFF40_read(stream_t s, void *buf, off_t len)
-{
-    int bzerr = 0, lenread = 0;
-    lenread = BZ2_bzRead(&bzerr, (BZFILE*)s, buf, (int)len);
-    if (bzerr != BZ_OK && bzerr != BZ_STREAM_END) {
-        warnx("Corrupt patch\n");
-        lenread = -1;
-    }
-    return lenread;
-}
-
-static io_funcs_t BSDIFF40_funcs = {
-    BSDIFF40_open,
-    BSDIFF40_close,
-    BSDIFF40_read
-};
-
 
 static stream_t BSDIFN40_open(FILE *f)
 {
@@ -110,6 +78,14 @@ static io_funcs_t BSDIFN40_funcs = {
 typedef unsigned char u_char;
 #endif
 
+/* Sparkle modification: integer overflow checks borrowed from FreeBSD's add_off_t():
+   https://github.com/freebsd/freebsd-src/commit/20bd59416dcacbd2b776fe49dfa193900f303287
+   This returns false on overflow instead of exiting the process. */
+static inline bool add_off_t(off_t a, off_t b, off_t *result)
+{
+    return !__builtin_add_overflow(a, b, result);
+}
+
 static off_t offtin(u_char *buf)
 {
     off_t y;
@@ -135,13 +111,15 @@ int bspatch(int argc,const char * const argv[])
     ssize_t oldsize = 0,newsize = 0;
     ssize_t bzctrllen = 0,bzdatalen = 0;
     u_char header[32] = {0},buf[8] = {0};
-    u_char *old = NULL, *new = NULL;
+    u_char *old = NULL, *newp = NULL;
     off_t oldpos = 0,newpos = 0;
     off_t ctrl[3] = {0};
+    off_t nextoldpos = 0,nextnewpos = 0;
     off_t lenread = 0;
     off_t i = 0;
     io_funcs_t * io = NULL;
     int exitstatus = -1;
+    off_t size = 0;
 
     if(argc!=4) {
         warnx("usage: %s oldfile newfile patchfile\n",argv[0]);
@@ -156,13 +134,13 @@ int bspatch(int argc,const char * const argv[])
 
     /*
     File format:
-        0   8   "BSDIFF40" (bzip2) or "BSDIFN40" (raw)
+        0   8   "BSDIFN40" (raw)
         8   8   X
         16  8   Y
         24  8   sizeof(newfile)
-        32  X   bzip2(control block)
-        32+X    Y   bzip2(diff block)
-        32+X+Y  ??? bzip2(extra block)
+        32  X   control block
+        32+X    Y   diff block
+        32+X+Y  ??? extra block
     with control block a set of triples (x,y,z) meaning "add x bytes
     from oldfile to x bytes from the diff block; copy y bytes from the
     extra block; seek forwards in oldfile by z bytes".
@@ -179,9 +157,7 @@ int bspatch(int argc,const char * const argv[])
     }
 
     /* Check for appropriate magic */
-    if (memcmp(header, "BSDIFF40", 8) == 0)
-        io = &BSDIFF40_funcs;
-    else if (memcmp(header, "BSDIFN40", 8) == 0)
+    if (memcmp(header, "BSDIFN40", 8) == 0)
         io = &BSDIFN40_funcs;
     else {
         warnx("Corrupt patch\n");
@@ -192,12 +168,16 @@ int bspatch(int argc,const char * const argv[])
     bzctrllen=offtin(header+8);
     bzdatalen=offtin(header+16);
     newsize=offtin(header+24);
-    if((bzctrllen<0) || (bzdatalen<0) || (newsize<0)) {
+    /* Sparkle modification: header size checks borrowed from FreeBSD:
+       https://github.com/freebsd/freebsd-src/commit/e3d9ae4c56e15404846e4cb3360394a0a36cec23 */
+    if (bzctrllen < 0 || bzctrllen > OFF_MAX - 32 ||
+        bzdatalen < 0 || bzctrllen + 32 > OFF_MAX - bzdatalen ||
+        newsize < 0 || newsize > SSIZE_MAX) {
         warnx("Corrupt patch\n");
         goto cleanup;
     }
 
-    /* Close patch file and re-open it via libbzip2 at the right places */
+    /* Close patch file and re-open it at the right places */
     if (fclose(f)) {
         warn("fclose(%s)", argv[3]);
         f = NULL;
@@ -247,7 +227,7 @@ int bspatch(int argc,const char * const argv[])
         warn("estream open");
         goto cleanup;
     }
-    off_t size = 0;
+    
     old = readfile(argv[1], &size);
     if (old == NULL) {
         warn("old file: %s", argv[1]);
@@ -256,7 +236,7 @@ int bspatch(int argc,const char * const argv[])
     
     oldsize = size;
     
-    if((new=malloc((size_t)newsize+1))==NULL) {
+    if((newp=(u_char *)malloc((size_t)newsize+1))==NULL) {
         warn("Failed to allocate memory for new");
         goto cleanup;
     }
@@ -271,16 +251,24 @@ int bspatch(int argc,const char * const argv[])
                 goto cleanup;
             }
             ctrl[i]=offtin(buf);
-        };
+        }
+
+        /* Sparkle modification: negative length check borrowed from FreeBSD (CVE-2014-9862):
+           https://github.com/freebsd/freebsd-src/commit/2c8d04d0228871c24017509cf039e7c5d97d97be */
+        if ((ctrl[0] < 0) || (ctrl[1] < 0)) {
+            warnx("Corrupt patch\n");
+            goto cleanup;
+        }
 
         /* Sanity-check */
-        if(newpos+ctrl[0]>newsize) {
+        if (!add_off_t(newpos, ctrl[0], &nextnewpos) || nextnewpos > newsize ||
+            !add_off_t(oldpos, ctrl[0], &nextoldpos)) {
             warnx("Corrupt patch\n");
             goto cleanup;
         }
 
         /* Read diff string */
-        lenread = io->read(dstream, new + newpos, ctrl[0]);
+        lenread = io->read(dstream, newp + newpos, ctrl[0]);
         if (lenread < 0 || lenread < ctrl[0]) {
             warnx("Corrupt patch\n");
             goto cleanup;
@@ -289,31 +277,34 @@ int bspatch(int argc,const char * const argv[])
         /* Add old data to diff string */
         for(i=0;i<ctrl[0];i++)
             if((oldpos+i>=0) && (oldpos+i<oldsize))
-                new[newpos+i]+=old[oldpos+i];
+                newp[newpos+i]+=old[oldpos+i];
 
         /* Adjust pointers */
-        newpos+=ctrl[0];
-        oldpos+=ctrl[0];
+        newpos = nextnewpos;
+        oldpos = nextoldpos;
 
         /* Sanity-check */
-        if(newpos+ctrl[1]>newsize) {
+        if (!add_off_t(newpos, ctrl[1], &nextnewpos) || nextnewpos > newsize) {
             warnx("Corrupt patch\n");
             goto cleanup;
         }
 
         /* Read extra string */
-        lenread = io->read(estream, new + newpos, ctrl[1]);
+        lenread = io->read(estream, newp + newpos, ctrl[1]);
         if (lenread < 0 || lenread < ctrl[1]) {
             warnx("Corrupt patch\n");
             goto cleanup;
         }
 
         /* Adjust pointers */
-        newpos+=ctrl[1];
-        oldpos+=ctrl[2];
-    };
+        newpos = nextnewpos;
+        if (!add_off_t(oldpos, ctrl[2], &oldpos)) {
+            warnx("Corrupt patch\n");
+            goto cleanup;
+        }
+    }
 
-    /* Clean up the bzip2 reads */
+    /* Clean up the reads */
     io->close(cstream);
     cstream = NULL;
     io->close(dstream);
@@ -342,14 +333,22 @@ int bspatch(int argc,const char * const argv[])
     }
     epf = NULL;
 
-    /* Write the new file */
-    f = fopen(argv[2], "w");
-    if (f == NULL) {
-        warn("failed to write new file: %s", argv[2]);
-        goto cleanup;
+    /* Write the new file without following symlinks at the destination path */
+    {
+        int newfd = open(argv[2], O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0644);
+        if (newfd < 0) {
+            warn("failed to open new file: %s", argv[2]);
+            goto cleanup;
+        }
+        f = fdopen(newfd, "w");
+        if (f == NULL) {
+            warn("failed to write new file: %s", argv[2]);
+            close(newfd);
+            goto cleanup;
+        }
     }
     
-    if (fwrite(new, 1, (size_t)newsize, f) < (size_t)newsize) {
+    if (fwrite(newp, 1, (size_t)newsize, f) < (size_t)newsize) {
         warn("failed to write to new file: %s", argv[2]);
         goto cleanup;
     }
@@ -363,7 +362,7 @@ int bspatch(int argc,const char * const argv[])
     
     exitstatus = 0;
 cleanup:
-    free(new);
+    free(newp);
     free(old);
     
     if (f != NULL) {

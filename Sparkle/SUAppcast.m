@@ -21,15 +21,24 @@
 
 #include "AppKitPrevention.h"
 
+@interface SUAppcast ()
+
+@property (readonly, nonatomic, copy) NSSet<NSString *> *bundleIdentifiers;
+
+@end
+
 @implementation SUAppcast
 
 @synthesize items = _items;
+@synthesize signingValidationStatus = _signingValidationStatus;
+@synthesize bundleIdentifiers = _bundleIdentifiers;
 
-- (nullable instancetype)initWithXMLData:(NSData *)xmlData relativeToURL:(NSURL * _Nullable)relativeURL stateResolver:(SPUAppcastItemStateResolver *)stateResolver error:(NSError * __autoreleasing *)error
+- (nullable instancetype)initWithXMLData:(NSData *)xmlData relativeToURL:(NSURL * _Nullable)relativeURL stateResolver:(SPUAppcastItemStateResolver *)stateResolver signingValidationStatus:(SPUAppcastSigningValidationStatus)signingValidationStatus error:(NSError * __autoreleasing *)error
 {
     self = [super init];
     if (self != nil) {
-        _items = [self parseAppcastItemsFromXMLData:xmlData relativeToURL:relativeURL stateResolver:stateResolver error:error];
+        _signingValidationStatus = signingValidationStatus;
+        _items = [self parseAppcastItemsFromXMLData:xmlData relativeToURL:relativeURL stateResolver:stateResolver signingValidationStatus:signingValidationStatus error:error];
         if (_items == nil) {
             return nil;
         }
@@ -68,7 +77,7 @@
     }
 }
 
--(NSArray *)parseAppcastItemsFromXMLData:(NSData *)appcastData relativeToURL:(NSURL * _Nullable)appcastURL stateResolver:(SPUAppcastItemStateResolver *)stateResolver error:(NSError *__autoreleasing*)errorp SPU_OBJC_DIRECT
+-(NSArray *)parseAppcastItemsFromXMLData:(NSData *)appcastData relativeToURL:(NSURL * _Nullable)appcastURL stateResolver:(SPUAppcastItemStateResolver *)stateResolver signingValidationStatus:(SPUAppcastSigningValidationStatus)signingValidationStatus error:(NSError *__autoreleasing*)errorp SPU_OBJC_DIRECT
 {
     if (errorp) {
         *errorp = nil;
@@ -78,11 +87,27 @@
         return nil;
     }
 
-    NSUInteger options = NSXMLNodeLoadExternalEntitiesNever; // Prevent inclusion from file://
+    NSXMLNodeOptions options = NSXMLNodeLoadExternalEntitiesNever; // Prevent inclusion from file://
     NSXMLDocument *document = [[NSXMLDocument alloc] initWithData:appcastData options:options error:errorp];
     if (nil == document) {
         return nil;
     }
+
+    NSArray *channelNodes = [document nodesForXPath:@"/rss/channel/*" error:errorp];
+    if (nil == channelNodes) {
+        return nil;
+    }
+
+    NSMutableSet<NSString *> *bundleIdentifiers = [NSMutableSet set];
+    for (NSXMLNode *channelNode in channelNodes) {
+        if ([[self sparkleNamespacedNameOfNode:channelNode] isEqualToString:SUAppcastElementBundleIdentifier]) {
+            NSString *bundleIdentifier = [channelNode.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+            if (bundleIdentifier.length > 0) {
+                [bundleIdentifiers addObject:bundleIdentifier];
+            }
+        }
+    }
+    _bundleIdentifiers = [bundleIdentifiers copy];
 
     NSArray *xmlItems = [document nodesForXPath:@"/rss/channel/item" error:errorp];
     if (nil == xmlItems) {
@@ -142,6 +167,27 @@
                     
                     [dict setObject:descriptionDict forKey:SURSSElementDescription];
                 }
+            } else if ([name isEqualToString:SUAppcastElementReleaseNotesLink]) {
+                // Trim whitespace to maintain backwards compatibility
+                NSString *releaseNotesLink = [node.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+                if (releaseNotesLink != nil) {
+                    NSDictionary *attributes = [self attributesOfNode:(NSXMLElement *)node];
+                    
+                    NSMutableDictionary *linkDict = [NSMutableDictionary dictionary];
+                    [linkDict setObject:releaseNotesLink forKey:@"content"];
+                    
+                    NSString *edSignature = attributes[SUAppcastAttributeEDSignature];
+                    if (edSignature != nil) {
+                        [linkDict setObject:edSignature forKey:SUAppcastAttributeEDSignature];
+                    }
+                    
+                    NSString *length = attributes[SUAppcastAttributeLength];
+                    if (length != nil) {
+                        [linkDict setObject:length forKey:SUAppcastAttributeLength];
+                    }
+                    
+                    [dict setObject:linkDict forKey:SUAppcastElementReleaseNotesLink];
+                }
             } else if ([name isEqualToString:SUAppcastElementDeltas]) {
                 NSMutableArray *deltas = [NSMutableArray array];
                 NSEnumerator *childEnum = [[node children] objectEnumerator];
@@ -155,7 +201,7 @@
                 NSMutableArray *names = [NSMutableArray array];
                 NSEnumerator *childEnum = [[node children] objectEnumerator];
                 for (NSXMLNode *child in childEnum) {
-                    NSString *childName = child.name;
+                    NSString *childName = [self sparkleNamespacedNameOfNode:child];
                     if (childName) {
                         [names addObject:childName];
                     }
@@ -165,12 +211,13 @@
                 NSMutableSet *informationalUpdateVersions = [NSMutableSet set];
                 NSEnumerator *childEnum = [[node children] objectEnumerator];
                 for (NSXMLNode *child in childEnum) {
-                    if ([child.name isEqualToString:SUAppcastElementVersion]) {
+                    NSString *childName = [self sparkleNamespacedNameOfNode:child];
+                    if ([childName isEqualToString:SUAppcastElementVersion]) {
                         NSString *version = child.stringValue;
                         if (version != nil) {
                             [informationalUpdateVersions addObject:version];
                         }
-                    } else if ([child.name isEqualToString:SUAppcastElementBelowVersion]) {
+                    } else if ([childName isEqualToString:SUAppcastElementBelowVersion]) {
                         NSString *version = child.stringValue;
                         if (version != nil) {
                             // Denote version is used as an upper bound by using '<'
@@ -189,16 +236,21 @@
         }
 
         NSString *errString;
-        SUAppcastItem *anItem = [[SUAppcastItem alloc] initWithDictionary:dict relativeToURL:appcastURL stateResolver:stateResolver failureReason:&errString];
+        SUAppcastItem *anItem = [[SUAppcastItem alloc] initWithDictionary:dict relativeToURL:appcastURL stateResolver:stateResolver signingValidationStatus:signingValidationStatus failureReason:&errString];
         
-        if (anItem) {
+        if (anItem != nil) {
             [appcastItems addObject:anItem];
         } else {
-            SULog(SULogLevelError, @"Sparkle Updater: Failed to parse appcast item: %@.\nAppcast dictionary was: %@", errString, dict);
-            if (errorp) *errorp = [NSError errorWithDomain:SUSparkleErrorDomain
-                                                      code:SUAppcastParseError
-                                                  userInfo:@{NSLocalizedDescriptionKey: errString}];
-            return nil;
+            // An info-only update item could fail to be created when signing validation fails
+            // Let's just resume creating the other appcast items in that case.
+            if (signingValidationStatus != SPUAppcastSigningValidationStatusFailed) {
+                SULog(SULogLevelError, @"Sparkle Updater: Failed to parse appcast item: %@.\nAppcast dictionary was: %@", errString, dict);
+                if (errorp) *errorp = [NSError errorWithDomain:SUSparkleErrorDomain
+                                                          code:SUAppcastParseError
+                                                      userInfo:@{NSLocalizedDescriptionKey: errString}];
+                
+                return nil;
+            }
         }
     }
 
@@ -258,6 +310,8 @@
     }
     
     other->_items = newItems;
+    other->_signingValidationStatus = _signingValidationStatus;
+    other->_bundleIdentifiers = _bundleIdentifiers;
     return other;
 }
 
